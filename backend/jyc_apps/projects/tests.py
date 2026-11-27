@@ -277,6 +277,30 @@ class ProjectWorkflowTests(APITestCase):
             2,
         )
 
+    def test_gantt_endpoint_returns_accessible_projects_and_implementation_items(self):
+        item = ImplementationPlanItem.objects.create(
+            project=self.project,
+            item="Install filtration unit",
+            start_date="2026-10-20",
+            end_date="2026-10-25",
+            status="In Progress",
+            responsible_person=self.member,
+            created_by=self.manager,
+        )
+        self.client.force_authenticate(self.member)
+        response = self.client.get("/api/project-gantt/")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(len(response.data), 2)
+        project_row, implementation_row = response.data
+        self.assertEqual(project_row["kind"], "project")
+        self.assertEqual(project_row["projectId"], self.project.id)
+        self.assertEqual(implementation_row["kind"], "implementation")
+        self.assertEqual(implementation_row["id"], f"implementation-{item.id}")
+        self.assertEqual(implementation_row["responsiblePerson"], "Project Member")
+
+        self.client.force_authenticate(self.outsider)
+        self.assertEqual(self.client.get("/api/project-gantt/").data, [])
+
     def test_department_manager_can_create_project_and_assign_task(self):
         self.client.force_authenticate(self.manager)
         project_response = self.client.post("/api/projects/", {

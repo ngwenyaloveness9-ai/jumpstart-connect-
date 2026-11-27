@@ -20,4 +20,5 @@ export const projectsApi = {
     return (await api.post(`/project-tasks/${taskId}/attachments/`, payload)).data;
   },
   calendar: async (params = {}) => (await api.get("/project-calendar/", { params })).data,
+  gantt: async () => (await api.get("/project-gantt/")).data,
 };

@@ -426,3 +426,41 @@ class ProjectCalendarView(APIView):
         for item in visible_plan_items.filter(end_date__lt=today).exclude(status="Completed"):
             events.append({"id": f"plan-{item.id}-overdue", "type": "plan_overdue", "title": item.item, "date": today.isoformat(), "dueDate": item.end_date.isoformat(), "projectId": item.project_id, "planItemId": item.id, "status": item.status, "isOverdue": True, "reported": bool(item.overdue_reported_at)})
         return Response(sorted(events, key=lambda event: (event["date"], event["title"].lower())))
+
+
+class ProjectGanttView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        projects = project_queryset(request.user).prefetch_related(
+            "implementation_plan__responsible_person",
+        )
+        rows = []
+        for project in projects:
+            rows.append({
+                "id": f"project-{project.id}",
+                "projectId": project.id,
+                "projectName": project.name,
+                "title": project.name,
+                "kind": "project",
+                "startDate": project.start_date.isoformat() if project.start_date else None,
+                "endDate": project.end_date.isoformat() if project.end_date else None,
+                "status": project.status,
+                "responsiblePerson": None,
+            })
+            for item in project.implementation_plan.all():
+                rows.append({
+                    "id": f"implementation-{item.id}",
+                    "projectId": project.id,
+                    "projectName": project.name,
+                    "title": item.item,
+                    "kind": "implementation",
+                    "startDate": item.start_date.isoformat() if item.start_date else None,
+                    "endDate": item.end_date.isoformat() if item.end_date else None,
+                    "status": item.status,
+                    "responsiblePerson": (
+                        f"{item.responsible_person.first_name} {item.responsible_person.last_name}".strip()
+                        or item.responsible_person.email
+                    ) if item.responsible_person else None,
+                })
+        return Response(rows)

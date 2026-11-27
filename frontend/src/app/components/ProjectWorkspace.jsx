@@ -189,6 +189,119 @@ function ProjectCalendar({ onOpenProject }) {
   );
 }
 
+function dateFromISO(value) {
+  if (!value) return null;
+  const [year, month, day] = value.split("-").map(Number);
+  return new Date(Date.UTC(year, month - 1, day));
+}
+
+function ProjectGantt({ onOpenProject }) {
+  const [rows, setRows] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    projectsApi.gantt().then((result) => {
+      if (active) setRows(result);
+    }).catch((requestError) => {
+      if (active) setError(requestError.message || "Could not load the Gantt chart.");
+    }).finally(() => {
+      if (active) setLoading(false);
+    });
+    return () => { active = false; };
+  }, []);
+
+  const schedule = useMemo(() => {
+    const datedRows = rows.map((row) => ({
+      ...row,
+      start: dateFromISO(row.startDate || row.endDate),
+      end: dateFromISO(row.endDate || row.startDate),
+    }));
+    const dated = datedRows.filter((row) => row.start && row.end);
+    if (!dated.length) return { rows: [], undatedCount: datedRows.length, months: [], start: null, totalDays: 0 };
+
+    const first = new Date(Math.min(...dated.map((row) => row.start.getTime())));
+    const last = new Date(Math.max(...dated.map((row) => row.end.getTime())));
+    const start = new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth(), 1));
+    const end = new Date(Date.UTC(last.getUTCFullYear(), last.getUTCMonth() + 1, 0));
+    const totalDays = Math.round((end - start) / 86400000) + 1;
+    const months = [];
+    for (let cursor = new Date(start); cursor <= end; cursor = new Date(Date.UTC(cursor.getUTCFullYear(), cursor.getUTCMonth() + 1, 1))) {
+      months.push({
+        key: `${cursor.getUTCFullYear()}-${cursor.getUTCMonth()}`,
+        label: cursor.toLocaleDateString(undefined, { month: "short", year: "numeric", timeZone: "UTC" }),
+      });
+    }
+    return { rows: dated, undatedCount: datedRows.length - dated.length, months, start, totalDays };
+  }, [rows]);
+
+  const today = localDateString(new Date());
+  const statusColors = {
+    Planning: "bg-sky-500",
+    "In Progress": "bg-violet-500",
+    "On Hold": "bg-amber-500",
+    Completed: "bg-emerald-500",
+  };
+
+  if (loading) return <p className="p-6 text-center text-sm text-muted-foreground">Loading Gantt chart...</p>;
+  if (error) return <p role="alert" className="p-5 text-sm text-rose-600">{error}</p>;
+  if (!rows.length) return <p className="p-8 text-center text-sm text-muted-foreground">No projects are available for the Gantt chart.</p>;
+  if (!schedule.months.length) return <p className="p-8 text-center text-sm text-muted-foreground">Add start or end dates to projects or implementation-plan items to see their timeline.</p>;
+
+  const timelineWidth = schedule.months.length * 128;
+  return (
+    <section>
+      <div className="mb-4">
+        <p className="text-xs font-medium uppercase text-muted-foreground">Project timeline</p>
+        <h2 className="mt-1 text-lg font-semibold">Gantt chart</h2>
+        <div className="mt-3 flex flex-wrap gap-3 text-xs text-muted-foreground">
+          {Object.entries(statusColors).map(([status, color]) => <span key={status} className="inline-flex items-center gap-1.5"><span className={`h-2.5 w-2.5 rounded-sm ${color}`} />{status}</span>)}
+        </div>
+      </div>
+      <div className="overflow-x-auto rounded border border-border">
+        <div className="min-w-max">
+          <div className="sticky top-0 z-10 flex border-b border-border bg-background">
+            <div className="sticky left-0 z-20 w-64 shrink-0 border-r border-border bg-background px-3 py-2.5 text-xs font-semibold">Project / implementation</div>
+            <div className="grid" style={{ gridTemplateColumns: `repeat(${schedule.months.length}, 128px)` }}>
+              {schedule.months.map((month) => <div key={month.key} className="border-r border-border px-2 py-2.5 text-xs font-semibold text-muted-foreground">{month.label}</div>)}
+            </div>
+          </div>
+          {schedule.rows.map((row) => {
+            const startOffset = Math.max(0, Math.round((row.start - schedule.start) / 86400000));
+            const endOffset = Math.min(schedule.totalDays, Math.round((row.end - schedule.start) / 86400000) + 1);
+            const left = (startOffset / schedule.totalDays) * timelineWidth;
+            const width = Math.max(8, ((endOffset - startOffset) / schedule.totalDays) * timelineWidth);
+            const overdue = row.endDate && row.endDate < today && row.status !== "Completed";
+            return (
+              <div key={row.id} className="flex border-b border-border last:border-b-0">
+                <button type="button" onClick={() => onOpenProject(row.projectId)} className={`sticky left-0 z-[1] w-64 shrink-0 border-r border-border px-3 py-2 text-left hover:bg-secondary/50 ${row.kind === "implementation" ? "pl-7" : "font-semibold"}`}>
+                  <span className="block truncate text-xs">{row.title}</span>
+                  {row.kind === "implementation" && <span className="mt-0.5 block truncate text-[10px] text-muted-foreground">{row.projectName}{row.responsiblePerson ? ` · ${row.responsiblePerson}` : ""}</span>}
+                </button>
+                <div className="relative h-12" style={{ width: timelineWidth }}>
+                  <div className="absolute inset-0 grid" style={{ gridTemplateColumns: `repeat(${schedule.months.length}, 128px)` }}>
+                    {schedule.months.map((month) => <div key={month.key} className="border-r border-border/70" />)}
+                  </div>
+                  <div
+                    className={`absolute top-3 h-6 overflow-hidden rounded-sm px-1.5 text-left text-[10px] leading-6 text-white ${overdue ? "bg-rose-600" : statusColors[row.status] || "bg-primary"}`}
+                    style={{ left, width, maxWidth: timelineWidth - left }}
+                    title={`${row.title}: ${row.startDate || row.endDate} – ${row.endDate || row.startDate} · ${row.status}${overdue ? " · Overdue" : ""}`}
+                  >
+                    {formatDate(row.startDate || row.endDate)} – {formatDate(row.endDate || row.startDate)}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+      <p className="mt-2 text-[11px] text-muted-foreground">Select a row to open its project. Red bars indicate overdue work.</p>
+      {schedule.undatedCount > 0 && <p className="mt-1 text-[11px] text-muted-foreground">{schedule.undatedCount} project or implementation item{schedule.undatedCount === 1 ? "" : "s"} without dates are not shown.</p>}
+    </section>
+  );
+}
+
 export function ProjectWorkspace() {
   const currentUser = readCurrentUser();
   const role = String(currentUser.role || currentUser.role_name || "").trim().toLowerCase();
@@ -269,10 +382,10 @@ export function ProjectWorkspace() {
     <div className="min-w-0">
       <div className="flex flex-wrap items-center justify-between gap-4 border-b border-border px-5 py-4">
         <div className="flex items-center gap-3"><div className="flex h-9 w-9 items-center justify-center rounded bg-emerald-500/10 text-emerald-600"><FolderKanban size={18} /></div><div><h1 className="text-base font-semibold">Projects</h1><p className="text-xs text-muted-foreground">Projects, implementation plans and schedules</p></div></div>
-        <div className="flex items-center gap-1 rounded border border-border p-1"><button onClick={() => setView("projects")} className={`rounded px-3 py-1.5 text-xs font-medium ${view === "projects" ? "bg-secondary text-foreground" : "text-muted-foreground"}`}>Projects</button><button onClick={() => setView("calendar")} className={`inline-flex items-center gap-1.5 rounded px-3 py-1.5 text-xs font-medium ${view === "calendar" ? "bg-secondary text-foreground" : "text-muted-foreground"}`}><CalendarDays size={14} />Calendar</button></div>
+        <div className="flex items-center gap-1 rounded border border-border p-1"><button onClick={() => setView("projects")} className={`rounded px-3 py-1.5 text-xs font-medium ${view === "projects" ? "bg-secondary text-foreground" : "text-muted-foreground"}`}>Projects</button><button onClick={() => setView("calendar")} className={`inline-flex items-center gap-1.5 rounded px-3 py-1.5 text-xs font-medium ${view === "calendar" ? "bg-secondary text-foreground" : "text-muted-foreground"}`}><CalendarDays size={14} />Calendar</button><button onClick={() => setView("gantt")} className={`rounded px-3 py-1.5 text-xs font-medium ${view === "gantt" ? "bg-secondary text-foreground" : "text-muted-foreground"}`}>Gantt</button></div>
       </div>
       {error && <p role="alert" className="mx-5 mt-4 rounded border border-rose-300/50 bg-rose-500/5 px-3 py-2 text-sm text-rose-600">{error}<button onClick={() => setError("")} className="float-right" aria-label="Dismiss error"><X size={16} /></button></p>}
-      {view === "calendar" ? <div className="p-5"><ProjectCalendar onOpenProject={openProjectFromCalendar} /></div> : <>
+      {view === "calendar" ? <div className="p-5"><ProjectCalendar onOpenProject={openProjectFromCalendar} /></div> : view === "gantt" ? <div className="p-5"><ProjectGantt onOpenProject={openProjectFromCalendar} /></div> : <>
         {showProjectForm && <ProjectForm members={members} currentUser={currentUser} onCancel={() => setShowProjectForm(false)} onCreated={createProject} />}
         <div className="grid min-h-[500px] lg:grid-cols-[minmax(240px,0.8fr)_minmax(0,1.8fr)]">
           <aside className="border-b border-border p-4 lg:border-b-0 lg:border-r">
