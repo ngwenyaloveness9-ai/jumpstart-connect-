@@ -21,6 +21,7 @@ class LeaveRequest(models.Model):
 	decline_reason = models.TextField(blank=True, default="")
 	approval_stage = models.CharField(max_length=20, default="head")
 	stage_changed_at = models.DateTimeField(auto_now_add=True)
+	head_reminder_sent_at = models.DateTimeField(null=True, blank=True)
 	submitted_at = models.DateTimeField(auto_now_add=True)
 	reviewed_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name="reviewed_leave_requests")
 	reviewed_at = models.DateTimeField(null=True, blank=True)
@@ -34,6 +35,7 @@ class Notification(models.Model):
 		("leave_approved", "Leave Approved"),
 		("leave_declined", "Leave Declined"),
 		("leave_escalated", "Leave Escalated"),
+		("leave_reminder", "Leave Reminder"),
 		("project_overdue", "Overdue Project"),
 		("implementation_overdue", "Overdue Implementation"),
 	)

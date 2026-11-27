@@ -1,5 +1,6 @@
 from datetime import timedelta
 from django.utils import timezone
+from django.db import transaction
 from django.db.models import Q
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
@@ -23,6 +24,10 @@ def is_campus_manager(user):
 	return role_of(user) in {"campus manager", "campus director"}
 
 
+def is_department_reviewer_role(role):
+	return role in REVIEW_ROLES or role.startswith("head of ")
+
+
 def create_notification(recipient, title, message, notification_type, related_object_id=None):
 	Notification.objects.create(
 		recipient=recipient,
@@ -40,22 +45,43 @@ def notify_hr_users(title, message, related_object_id=None):
 
 
 def advance_overdue_stage(item):
-	if item.status != "Pending" or timezone.now() - item.stage_changed_at < timedelta(days=2):
+	if item.status != "Pending":
 		return item
-	if item.approval_stage == "head":
+	with transaction.atomic():
+		item = LeaveRequest.objects.select_for_update().select_related("employee").get(pk=item.pk)
+		if item.status != "Pending":
+			return item
+		elapsed = timezone.now() - item.stage_changed_at
+		if item.approval_stage == "head" and timedelta(days=1) <= elapsed < timedelta(days=2) and not item.head_reminder_sent_at:
+			heads = User.objects.filter(
+				role__istartswith="head of ",
+				department__iexact=item.department,
+				is_active=True,
+				is_archived=False,
+			)
+			for head in heads:
+				create_notification(
+					head,
+					"Leave request awaiting your review",
+					f"{item.employee.first_name} {item.employee.last_name}'s leave request has been awaiting review for 1 day. Please review it before it is escalated to HR after 2 days.",
+					"leave_reminder",
+					item.id,
+				)
+			if heads.exists():
+				item.head_reminder_sent_at = timezone.now()
+				item.save(update_fields=["head_reminder_sent_at"])
+
+		if elapsed < timedelta(days=2) or item.approval_stage not in {"head", "campus"}:
+			return item
 		item.approval_stage = "hr"
-	elif item.approval_stage == "campus":
-		item.approval_stage = "hr"
-	else:
+		item.stage_changed_at = timezone.now()
+		item.save(update_fields=["approval_stage", "stage_changed_at"])
+		notify_hr_users(
+			"Leave request escalated to HR",
+			f"A leave request from {item.employee.first_name} {item.employee.last_name} has been escalated to HR due to no response within 2 days.",
+			item.id,
+		)
 		return item
-	item.stage_changed_at = timezone.now()
-	item.save(update_fields=["approval_stage", "stage_changed_at"])
-	notify_hr_users(
-		f"Leave request escalated to HR",
-		f"A leave request from {item.employee.first_name} {item.employee.last_name} has been escalated to HR due to no response within 2 days.",
-		item.id,
-	)
-	return item
 
 
 def serialize_leave(leave_request, http_request=None):
@@ -74,6 +100,7 @@ def serialize_leave(leave_request, http_request=None):
 		"status": leave_request.status,
 		"approvalStage": leave_request.approval_stage,
 		"stageChangedAt": leave_request.stage_changed_at.isoformat(),
+		"headReminderSentAt": leave_request.head_reminder_sent_at.isoformat() if leave_request.head_reminder_sent_at else None,
 		"submittedAt": leave_request.submitted_at.isoformat(),
 		"reviewedBy": leave_request.reviewed_by_id,
 		"reviewedAt": leave_request.reviewed_at.isoformat() if leave_request.reviewed_at else None,
@@ -93,7 +120,7 @@ class LeaveRequestListView(APIView):
 			pass
 		elif is_campus_manager(request.user):
 			requests = requests.filter(Q(approval_stage="campus") | Q(employee=request.user))
-		elif role in REVIEW_ROLES:
+		elif is_department_reviewer_role(role):
 			requests = requests.filter(Q(approval_stage="head", department__iexact=request.user.department or "") | Q(employee=request.user))
 		else:
 			requests = requests.filter(employee=request.user)
@@ -117,7 +144,7 @@ class LeaveRequestListView(APIView):
 		department = request.user.department or ""
 		if not department:
 			return Response({"error": "Your department is missing."}, status=400)
-		initial_stage = "campus" if role_of(request.user) in REVIEW_ROLES else "head"
+		initial_stage = "campus" if is_department_reviewer_role(role_of(request.user)) else "head"
 		attachment = request.FILES.get("attachment")
 		leave_type = request.data["type"]
 		# Emergency Leave does not require attachment
@@ -137,7 +164,7 @@ class LeaveRequestDetailView(APIView):
 			return Response({"error": "Leave request not found."}, status=404)
 		item = advance_overdue_stage(item)
 		role = role_of(request.user)
-		is_department_reviewer = role in REVIEW_ROLES and item.approval_stage == "head" and item.department.lower() == (request.user.department or "").lower()
+		is_department_reviewer = is_department_reviewer_role(role) and item.approval_stage == "head" and item.department.lower() == (request.user.department or "").lower()
 		is_hr_reviewer = is_hr(request.user) and item.approval_stage == "hr"
 		is_campus_reviewer = is_campus_manager(request.user) and item.approval_stage == "campus"
 		if not (is_department_reviewer or is_hr_reviewer or is_campus_reviewer or role in ["superadmin", "admin", "administrator"]):

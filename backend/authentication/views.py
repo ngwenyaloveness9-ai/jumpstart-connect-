@@ -283,6 +283,7 @@ class MeView(APIView):
     "first_name": user.first_name,
     "last_name": user.last_name,
     "role": user.role,
+    "department": user.department,
     "is_system_admin": user.is_system_admin,
 })
 

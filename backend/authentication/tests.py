@@ -12,6 +12,7 @@ class FirstLoginPasswordTests(TestCase):
 			password="temporary-password",
 			first_name="Ada",
 			last_name="Lovelace",
+			department="Technology",
 			role="employee",
 			is_first_login=True,
 			otp_verified=False,
@@ -49,3 +50,15 @@ class FirstLoginPasswordTests(TestCase):
 		self.assertEqual(response.status_code, 200)
 		self.assertIn("token", response.json())
 		self.assertNotIn("first_login", response.json())
+		self.assertEqual(response.json()["user"]["department"], "Technology")
+
+	def test_authenticated_profile_includes_onboarded_department(self):
+		from rest_framework.test import APIClient
+
+		client = APIClient()
+		client.force_authenticate(user=self.user)
+
+		response = client.get("/api/auth/me/")
+
+		self.assertEqual(response.status_code, 200)
+		self.assertEqual(response.json()["department"], "Technology")

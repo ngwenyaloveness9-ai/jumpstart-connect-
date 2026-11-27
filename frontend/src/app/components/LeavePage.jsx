@@ -20,7 +20,7 @@ function isHrRole(role) {
 }
 
 function isHeadRole(role) {
-  return ["manager", "department manager", "head of department", "supervisor"].includes(role);
+  return ["manager", "department manager", "head of department", "supervisor"].includes(role) || role.startsWith("head of ");
 }
 
 function isMonitorRole(role) {
@@ -52,7 +52,7 @@ export function LeavePage() {
   const canMonitor = isMonitorRole(role);
   const isHr = isHrRole(role);
   const isCampusManager = ["campus manager", "campus director"].includes(role);
-  const isDepartmentReviewer = ["manager", "department manager", "head of department", "supervisor", "head of technology"].includes(role);
+  const isDepartmentReviewer = ["manager", "department manager", "head of department", "supervisor"].includes(role) || role.startsWith("head of ");
   const [requests, setRequests] = useState([]);
   const [loading, setLoading] = useState(true);
   const [activeView, setActiveView] = useState(canMonitor ? "requests" : "request");
@@ -75,6 +75,11 @@ export function LeavePage() {
     if (isHr || ["superadmin", "admin", "administrator"].includes(role)) return requests;
     return requests.filter((request) => request.department.toLowerCase() === department.toLowerCase());
   }, [canMonitor, currentUser.id, department, isHr, requests, role]);
+  const reminderCount = visibleRequests.filter((request) => {
+    if (!isDepartmentReviewer || request.status !== "Pending" || request.approvalStage !== "head") return false;
+    const elapsed = Date.now() - new Date(request.stageChangedAt).getTime();
+    return elapsed >= 24 * 60 * 60 * 1000 && elapsed < 48 * 60 * 60 * 1000;
+  }).length;
 
   const submitRequest = async (event) => {
     event.preventDefault();
@@ -161,12 +166,15 @@ export function LeavePage() {
       )}
 
       {(activeView === "requests" || activeView === "my-requests") && (
+        <>
+        {reminderCount > 0 && <div role="status" className="rounded-xl border border-orange-500/30 bg-orange-500/10 px-4 py-3 text-sm text-orange-200">{reminderCount} leave request{reminderCount === 1 ? " has" : "s have"} been waiting for your review for at least 24 hours. Please review {reminderCount === 1 ? "it" : "them"} before escalation to HR after 2 days.</div>}
         <div className="overflow-x-auto rounded-2xl border border-border bg-card">
           <table className="w-full min-w-[900px] text-left text-xs"><thead><tr className="border-b border-border text-muted-foreground">{["Employee", "Department", "Leave", "Dates", "Reason", "Submitted", "Status", "Action"].map((heading) => <th key={heading} className="px-4 py-3 font-medium">{heading}</th>)}</tr></thead><tbody>
             {visibleRequests.map((request) => { const canReview = request.status === "Pending" && ((isHr && request.approvalStage === "hr") || (isCampusManager && request.approvalStage === "campus") || (isDepartmentReviewer && request.approvalStage === "head")); const decline = () => { const reason = window.prompt("Enter a reason for declining this leave request:"); if (reason?.trim()) updateRequest(request.id, "Declined", reason.trim()); }; return <tr key={request.id} className="border-b border-border last:border-0 hover:bg-muted/40"><td className="px-4 py-3 font-medium text-foreground">{request.employee}</td><td className="px-4 py-3 text-muted-foreground">{request.department}</td><td className="px-4 py-3 text-foreground">{request.type}<div className="text-muted-foreground">{request.days} day{request.days === 1 ? "" : "s"}</div></td><td className="px-4 py-3 text-muted-foreground">{request.startDate} to {request.endDate}</td><td className="max-w-[220px] whitespace-normal px-4 py-3 text-muted-foreground">{request.reason}{request.attachment && <a href={request.attachment} target="_blank" rel="noreferrer" className="block text-primary hover:underline">View document</a>}{request.declineReason && <div className="mt-1 text-red-300">Decline reason: {request.declineReason}</div>}</td><td className="px-4 py-3 text-muted-foreground">{new Date(request.submittedAt).toLocaleDateString()}</td><td className="px-4 py-3"><StatusBadge request={request} /></td><td className="px-4 py-3">{canReview ? <div className="flex gap-2"><button onClick={() => updateRequest(request.id, "Approved")} className="rounded-lg bg-green-500/10 p-2 text-green-400" title="Approve"><Check size={14} /></button><button onClick={decline} className="rounded-lg bg-red-500/10 p-2 text-red-400" title="Decline"><X size={14} /></button></div> : <span className="text-muted-foreground">No action</span>}</td></tr>; })}
             {!visibleRequests.length && <tr><td colSpan="8" className="px-4 py-12 text-center text-muted-foreground">No leave requests yet.</td></tr>}
           </tbody></table>
         </div>
+        </>
       )}
 
       {canMonitor && <div className="grid gap-3 sm:grid-cols-3"><div className="rounded-xl border border-border bg-card p-4"><Clock3 className="mb-2 text-yellow-400" size={17} /><p className="text-xl font-bold text-foreground">{visibleRequests.filter((request) => request.status === "Pending").length}</p><p className="text-xs text-muted-foreground">Pending review</p></div><div className="rounded-xl border border-border bg-card p-4"><CalendarDays className="mb-2 text-primary" size={17} /><p className="text-xl font-bold text-foreground">{visibleRequests.length}</p><p className="text-xs text-muted-foreground">Recently submitted</p></div><div className="rounded-xl border border-border bg-card p-4"><Send className="mb-2 text-orange-400" size={17} /><p className="text-xl font-bold text-foreground">{visibleRequests.filter((request) => escalationFor(request).startsWith("Escalated")).length}</p><p className="text-xs text-muted-foreground">Escalated requests</p></div></div>}
