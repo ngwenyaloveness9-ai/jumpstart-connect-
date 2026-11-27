@@ -34,6 +34,8 @@ class Notification(models.Model):
 		("leave_approved", "Leave Approved"),
 		("leave_declined", "Leave Declined"),
 		("leave_escalated", "Leave Escalated"),
+		("project_overdue", "Overdue Project"),
+		("implementation_overdue", "Overdue Implementation"),
 	)
 
 	recipient = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="notifications")

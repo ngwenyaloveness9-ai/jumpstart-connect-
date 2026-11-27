@@ -1,6 +1,10 @@
+from datetime import timedelta
+
+from django.utils import timezone
 from rest_framework.test import APITestCase
 
 from users.models import User
+from organization.models import Notification
 from .models import ImplementationPlanItem, Project, Task
 
 
@@ -55,6 +59,9 @@ class ProjectWorkflowTests(APITestCase):
         response = self.client.get("/api/projects/")
         self.assertEqual(response.status_code, 200)
         self.assertEqual([item["id"] for item in response.data], [self.project.id])
+        project_summary = next(item for item in response.data if item["id"] == self.project.id)
+        self.assertEqual(project_summary["member_count"], 1)
+        self.assertFalse(project_summary["can_set_head_status"])
 
         self.client.force_authenticate(self.outsider)
         response = self.client.get(f"/api/project-tasks/{self.task.id}/")
@@ -65,7 +72,7 @@ class ProjectWorkflowTests(APITestCase):
             name="Finance upgrade",
             description="Replace the finance reporting system",
             department="Finance",
-            status="On Hold",
+            status="Planning",
             created_by=self.outsider,
             leader=self.outsider,
         )
@@ -75,7 +82,9 @@ class ProjectWorkflowTests(APITestCase):
         summaries = {item["id"]: item for item in response.data}
         self.assertIn(other_project.id, summaries)
         self.assertEqual(summaries[other_project.id]["description"], "Replace the finance reporting system")
-        self.assertEqual(summaries[other_project.id]["status"], "On Hold")
+        self.assertEqual(summaries[other_project.id]["status"], "Planning")
+        self.assertEqual(summaries[other_project.id]["member_count"], 0)
+        self.assertFalse(summaries[other_project.id]["can_set_head_status"])
         self.assertFalse(summaries[other_project.id]["can_access"])
 
         self.client.force_authenticate(self.outsider)
@@ -104,6 +113,170 @@ class ProjectWorkflowTests(APITestCase):
         response = self.client.patch(f"/api/project-tasks/{self.task.id}/", {"project_id": other_project.id})
         self.assertEqual(response.status_code, 400)
 
+    def test_only_department_head_can_mark_project_or_implementation_completed(self):
+        self.manager.department = "Technology"
+        self.manager.save(update_fields=["department"])
+        department_head = User.objects.create_user(
+            email="technology-head@example.test",
+            password="test-pass-123",
+            first_name="Technology",
+            last_name="Head",
+            department="Technology",
+            role="head of technology",
+            is_first_login=False,
+            otp_verified=True,
+        )
+        project = Project.objects.create(
+            name="Member-led project",
+            department="Technology",
+            created_by=self.manager,
+            leader=self.member,
+        )
+        project.members.add(self.manager)
+        item = ImplementationPlanItem.objects.create(
+            project=project,
+            item="Install filtration unit",
+            created_by=self.manager,
+        )
+
+        self.client.force_authenticate(self.member)
+        self.assertEqual(
+            self.client.patch(f"/api/projects/{project.id}/", {"status": "Completed"}).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.patch(f"/api/implementation-plan/{item.id}/", {"status": "Completed"}).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.patch(f"/api/projects/{project.id}/", {"status": "On Hold"}).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.patch(f"/api/implementation-plan/{item.id}/", {"status": "On Hold"}).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.patch(f"/api/projects/{project.id}/", {"status": "In Progress"}).status_code,
+            200,
+        )
+        self.assertEqual(
+            self.client.patch(f"/api/implementation-plan/{item.id}/", {"status": "In Progress"}).status_code,
+            200,
+        )
+
+        self.client.force_authenticate(self.manager)
+        self.assertEqual(
+            self.client.patch(f"/api/projects/{project.id}/", {"status": "Completed"}).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.patch(f"/api/implementation-plan/{item.id}/", {"status": "Completed"}).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.patch(f"/api/projects/{project.id}/", {"status": "On Hold"}).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.patch(f"/api/implementation-plan/{item.id}/", {"status": "On Hold"}).status_code,
+            403,
+        )
+
+        administrator = User.objects.create_user(
+            email="admin@example.test",
+            password="test-pass-123",
+            first_name="System",
+            last_name="Admin",
+            department="Planning",
+            role="superadmin",
+            is_superuser=True,
+            is_staff=True,
+            is_first_login=False,
+            otp_verified=True,
+        )
+        self.client.force_authenticate(administrator)
+        self.assertEqual(
+            self.client.patch(f"/api/projects/{project.id}/", {"status": "Completed"}).status_code,
+            403,
+        )
+        self.assertEqual(
+            self.client.patch(f"/api/implementation-plan/{item.id}/", {"status": "Completed"}).status_code,
+            403,
+        )
+
+        self.client.force_authenticate(department_head)
+        head_summary = next(
+            item
+            for item in self.client.get("/api/projects/").data
+            if item["id"] == project.id
+        )
+        self.assertTrue(head_summary["can_set_head_status"])
+        self.assertEqual(
+            self.client.patch(f"/api/projects/{project.id}/", {"status": "On Hold"}).status_code,
+            200,
+        )
+        self.assertEqual(
+            self.client.patch(f"/api/implementation-plan/{item.id}/", {"status": "On Hold"}).status_code,
+            200,
+        )
+        self.assertEqual(
+            self.client.patch(f"/api/projects/{project.id}/", {"status": "Completed"}).status_code,
+            200,
+        )
+        self.assertEqual(
+            self.client.patch(f"/api/implementation-plan/{item.id}/", {"status": "Completed"}).status_code,
+            200,
+        )
+
+    def test_calendar_flags_overdue_work_and_reports_once_to_department_head(self):
+        department_head = User.objects.create_user(
+            email="technology-head@example.test",
+            password="test-pass-123",
+            first_name="Technology",
+            last_name="Head",
+            department=self.project.department,
+            role="head of technology",
+            is_first_login=False,
+            otp_verified=True,
+        )
+        overdue_date = timezone.localdate() - timedelta(days=1)
+        self.project.end_date = overdue_date
+        self.project.save(update_fields=["end_date"])
+        item = ImplementationPlanItem.objects.create(
+            project=self.project,
+            item="Install filtration unit",
+            end_date=overdue_date,
+            status="In Progress",
+            created_by=self.manager,
+        )
+
+        self.client.force_authenticate(self.member)
+        first_response = self.client.get("/api/project-calendar/")
+        self.assertEqual(first_response.status_code, 200)
+        flagged = {event["type"]: event for event in first_response.data if event["isOverdue"]}
+        self.assertIn("project_overdue", flagged)
+        self.assertIn("plan_overdue", flagged)
+        self.assertEqual(flagged["plan_overdue"]["planItemId"], item.id)
+        self.assertTrue(flagged["project_overdue"]["reported"])
+        self.assertTrue(flagged["plan_overdue"]["reported"])
+        self.assertEqual(
+            Notification.objects.filter(
+                recipient=department_head,
+                notification_type__in=["project_overdue", "implementation_overdue"],
+            ).count(),
+            2,
+        )
+
+        self.client.get("/api/project-calendar/")
+        self.assertEqual(
+            Notification.objects.filter(
+                recipient=department_head,
+                notification_type__in=["project_overdue", "implementation_overdue"],
+            ).count(),
+            2,
+        )
+
     def test_department_manager_can_create_project_and_assign_task(self):
         self.client.force_authenticate(self.manager)
         project_response = self.client.post("/api/projects/", {
@@ -111,7 +284,7 @@ class ProjectWorkflowTests(APITestCase):
             "description": "Planning department delivery work",
             "start_date": "2026-10-15",
             "end_date": "2026-12-15",
-            "status": "Active",
+            "status": "Planning",
             "leader_id": self.manager.id,
             "member_ids": [self.member.id],
         }, format="json")
@@ -157,9 +330,20 @@ class ProjectWorkflowTests(APITestCase):
         self.assertEqual(create_response.data["responsible_person"]["id"], self.member.id)
 
         row_id = create_response.data["id"]
-        update_response = self.client.patch(f"/api/implementation-plan/{row_id}/", {"status": "Done"}, format="json")
+        department_head = User.objects.create_user(
+            email="technology-head@example.test",
+            password="test-pass-123",
+            first_name="Technology",
+            last_name="Head",
+            department="Planning",
+            role="head of technology",
+            is_first_login=False,
+            otp_verified=True,
+        )
+        self.client.force_authenticate(department_head)
+        update_response = self.client.patch(f"/api/implementation-plan/{row_id}/", {"status": "Completed"}, format="json")
         self.assertEqual(update_response.status_code, 200)
-        self.assertEqual(update_response.data["status"], "Done")
+        self.assertEqual(update_response.data["status"], "Completed")
 
         calendar_response = self.client.get("/api/project-calendar/?start=2026-10-01&end=2026-10-31")
         self.assertEqual(calendar_response.status_code, 200)
@@ -188,5 +372,5 @@ class ProjectWorkflowTests(APITestCase):
             created_by=self.manager,
         )
         self.client.force_authenticate(self.member)
-        response = self.client.patch(f"/api/implementation-plan/{row.id}/", {"status": "Done"}, format="json")
+        response = self.client.patch(f"/api/implementation-plan/{row.id}/", {"status": "Completed"}, format="json")
         self.assertEqual(response.status_code, 403)

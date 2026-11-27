@@ -1,5 +1,7 @@
 from django.db.models import Count, Q
+from django.db import transaction
 from django.http import Http404
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.permissions import IsAuthenticated
@@ -7,6 +9,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from users.models import User
+from organization.models import Notification
 from .models import ImplementationPlanItem, Project, Task, TaskAttachment, TaskComment
 from .serializers import (
     ProjectDirectorySerializer,
@@ -38,7 +41,8 @@ def is_admin(user):
 
 
 def is_department_manager(user):
-    return role_of(user) in MANAGER_ROLES
+    role = role_of(user)
+    return role in MANAGER_ROLES or role.startswith("head of ")
 
 
 def project_queryset(user):
@@ -61,6 +65,97 @@ def can_manage_project(user, project):
     return is_admin(user) or project.leader_id == user.id or (
         is_department_manager(user) and project.department.casefold() == (user.department or "").casefold()
     )
+
+
+def is_department_head_for(user, project):
+    return (
+        role_of(user).startswith("head of ")
+        and (user.department or "").strip().casefold() == project.department.strip().casefold()
+        and bool(project.department.strip())
+    )
+
+
+def reset_overdue_report_if_needed(instance, previous_status, previous_end_date):
+    status_changed = instance.status != previous_status
+    end_date_changed = instance.end_date != previous_end_date
+    if not (status_changed or end_date_changed):
+        return
+    if (
+        (status_changed and (instance.status == "Completed" or previous_status == "Completed"))
+        or (end_date_changed and (instance.end_date is None or instance.end_date >= timezone.localdate()))
+    ):
+        instance.overdue_reported_at = None
+        instance.save(update_fields=["overdue_reported_at"])
+
+
+def notify_department_heads(instance, notification_type, title, message):
+    department = instance.department if isinstance(instance, Project) else instance.project.department
+    department_heads = User.objects.filter(
+        role__istartswith="head of ",
+        department__iexact=department,
+        is_active=True,
+        is_archived=False,
+    )
+    for head in department_heads:
+        Notification.objects.create(
+            recipient=head,
+            title=title,
+            message=message,
+            notification_type=notification_type,
+            related_object_id=instance.pk,
+        )
+
+
+def report_overdue_projects(projects, today):
+    for candidate in projects.filter(
+        end_date__lt=today,
+        overdue_reported_at__isnull=True,
+    ).exclude(status="Completed"):
+        with transaction.atomic():
+            project = Project.objects.select_for_update().get(pk=candidate.pk)
+            if project.overdue_reported_at or project.status == "Completed" or not project.end_date or project.end_date >= today:
+                continue
+            if not User.objects.filter(
+                role__istartswith="head of ",
+                department__iexact=project.department,
+                is_active=True,
+                is_archived=False,
+            ).exists():
+                continue
+            notify_department_heads(
+                project,
+                "project_overdue",
+                f"Project overdue: {project.name}",
+                f"{project.name} was due on {project.end_date} and is still {project.status.lower()}.",
+            )
+            project.overdue_reported_at = timezone.now()
+            project.save(update_fields=["overdue_reported_at"])
+
+
+def report_overdue_implementation_items(items, today):
+    for candidate in items.filter(
+        end_date__lt=today,
+        overdue_reported_at__isnull=True,
+    ).exclude(status="Completed"):
+        with transaction.atomic():
+            item = ImplementationPlanItem.objects.select_for_update().select_related("project").get(pk=candidate.pk)
+            if item.overdue_reported_at or item.status == "Completed" or not item.end_date or item.end_date >= today:
+                continue
+            if not User.objects.filter(
+                role__istartswith="head of ",
+                department__iexact=item.project.department,
+                is_active=True,
+                is_archived=False,
+            ).exists():
+                continue
+            notify_department_heads(
+                item,
+                "implementation_overdue",
+                f"Implementation overdue: {item.item}",
+                f"{item.item} in {item.project.name} was due on {item.end_date} and is still {item.status.lower()}.",
+            )
+            item.overdue_reported_at = timezone.now()
+            item.save(update_fields=["overdue_reported_at"])
 
 
 def get_visible_project(user, project_id):
@@ -103,6 +198,9 @@ class ImplementationPlanListView(APIView):
         serializer = ImplementationPlanItemSerializer(data=request.data)
         if not serializer.is_valid():
             return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+        requested_status = serializer.validated_data.get("status", "Planning")
+        if requested_status in {"On Hold", "Completed"} and not is_department_head_for(request.user, project):
+            return Response({"error": "Only the department head can set implementation work to On Hold or Completed."}, status=status.HTTP_403_FORBIDDEN)
         responsible_person = serializer.validated_data.get("responsible_person")
         if responsible_person and responsible_person.pk not in set(project.members.values_list("pk", flat=True)) | {project.leader_id}:
             return Response({"error": "The responsible person must be the project leader or a project member."}, status=status.HTTP_400_BAD_REQUEST)
@@ -120,10 +218,15 @@ class ImplementationPlanDetailView(APIView):
         serializer = ImplementationPlanItemSerializer(item, data=request.data, partial=True)
         if not serializer.is_valid():
             return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+        requested_status = serializer.validated_data.get("status", item.status)
+        if requested_status != item.status and requested_status in {"On Hold", "Completed"} and not is_department_head_for(request.user, item.project):
+            return Response({"error": "Only the department head can set implementation work to On Hold or Completed."}, status=status.HTTP_403_FORBIDDEN)
         responsible_person = serializer.validated_data.get("responsible_person", item.responsible_person)
         if responsible_person and responsible_person.pk not in set(item.project.members.values_list("pk", flat=True)) | {item.project.leader_id}:
             return Response({"error": "The responsible person must be the project leader or a project member."}, status=status.HTTP_400_BAD_REQUEST)
+        previous_status, previous_end_date = item.status, item.end_date
         serializer.save()
+        reset_overdue_report_if_needed(item, previous_status, previous_end_date)
         return Response(ImplementationPlanItemSerializer(item).data)
 
     def delete(self, request, item_id):
@@ -139,6 +242,7 @@ class ProjectListView(APIView):
 
     def get(self, request):
         projects = Project.objects.select_related("leader").annotate(
+            member_count=Count("members", distinct=True),
             plan_item_count=Count("implementation_plan", distinct=True),
         )
         status_filter = request.query_params.get("status")
@@ -148,7 +252,7 @@ class ProjectListView(APIView):
         serializer = ProjectDirectorySerializer(
             projects,
             many=True,
-            context={"accessible_project_ids": accessible_project_ids},
+            context={"accessible_project_ids": accessible_project_ids, "request": request},
         )
         return Response(serializer.data)
 
@@ -165,6 +269,8 @@ class ProjectListView(APIView):
         department = department or str(request.data.get("department", "")).strip()
         if not department:
             return Response({"error": "A project department is required."}, status=status.HTTP_400_BAD_REQUEST)
+        if serializer.validated_data.get("status", "Planning") in {"On Hold", "Completed"} and not is_department_head_for(request.user, Project(department=department)):
+            return Response({"error": "Only the department head can set a project to On Hold or Completed."}, status=status.HTTP_403_FORBIDDEN)
         project = serializer.save(created_by=request.user, department=department)
         project_queryset(request.user)
         return Response(ProjectSerializer(project, context={"request": request}).data, status=status.HTTP_201_CREATED)
@@ -184,7 +290,12 @@ class ProjectDetailView(APIView):
         serializer = ProjectSerializer(project, data=request.data, partial=True)
         if not serializer.is_valid():
             return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+        requested_status = serializer.validated_data.get("status", project.status)
+        if requested_status != project.status and requested_status in {"On Hold", "Completed"} and not is_department_head_for(request.user, project):
+            return Response({"error": "Only the department head can set a project to On Hold or Completed."}, status=status.HTTP_403_FORBIDDEN)
+        previous_status, previous_end_date = project.status, project.end_date
         serializer.save()
+        reset_overdue_report_if_needed(project, previous_status, previous_end_date)
         return Response(ProjectSerializer(project, context={"request": request}).data)
 
 
@@ -286,8 +397,13 @@ class ProjectCalendarView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        projects = project_queryset(request.user)
-        plan_items = ImplementationPlanItem.objects.filter(project__in=projects).select_related("project")
+        visible_projects = project_queryset(request.user)
+        visible_plan_items = ImplementationPlanItem.objects.filter(project__in=visible_projects).select_related("project")
+        today = timezone.localdate()
+        report_overdue_projects(visible_projects, today)
+        report_overdue_implementation_items(visible_plan_items, today)
+        projects = visible_projects
+        plan_items = visible_plan_items
         start = request.query_params.get("start")
         end = request.query_params.get("end")
         if start:
@@ -299,10 +415,14 @@ class ProjectCalendarView(APIView):
         events = []
         for project in projects:
             for kind, event_date in (("project_start", project.start_date), ("project_end", project.end_date)):
-                if event_date:
-                    events.append({"id": f"project-{project.id}-{kind}", "type": kind, "title": project.name, "date": event_date.isoformat(), "projectId": project.id})
+                if event_date and not (kind == "project_end" and event_date < today and project.status != "Completed"):
+                    events.append({"id": f"project-{project.id}-{kind}", "type": kind, "title": project.name, "date": event_date.isoformat(), "projectId": project.id, "status": project.status})
+        for project in visible_projects.filter(end_date__lt=today).exclude(status="Completed"):
+            events.append({"id": f"project-{project.id}-overdue", "type": "project_overdue", "title": project.name, "date": today.isoformat(), "dueDate": project.end_date.isoformat(), "projectId": project.id, "status": project.status, "isOverdue": True, "reported": bool(project.overdue_reported_at)})
         for item in plan_items:
             for kind, event_date in (("plan_start", item.start_date), ("plan_end", item.end_date)):
-                if event_date:
+                if event_date and not (kind == "plan_end" and event_date < today and item.status != "Completed"):
                     events.append({"id": f"plan-{item.id}-{kind}", "type": kind, "title": item.item, "date": event_date.isoformat(), "projectId": item.project_id, "planItemId": item.id, "status": item.status})
+        for item in visible_plan_items.filter(end_date__lt=today).exclude(status="Completed"):
+            events.append({"id": f"plan-{item.id}-overdue", "type": "plan_overdue", "title": item.item, "date": today.isoformat(), "dueDate": item.end_date.isoformat(), "projectId": item.project_id, "planItemId": item.id, "status": item.status, "isOverdue": True, "reported": bool(item.overdue_reported_at)})
         return Response(sorted(events, key=lambda event: (event["date"], event["title"].lower())))
