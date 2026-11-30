@@ -4,7 +4,8 @@ from django.db import models
 
 class Project(models.Model):
     STATUS_CHOICES = [
-        ("Active", "Active"),
+        ("Planning", "Planning"),
+        ("In Progress", "In Progress"),
         ("On Hold", "On Hold"),
         ("Completed", "Completed"),
     ]
@@ -14,7 +15,8 @@ class Project(models.Model):
     department = models.CharField(max_length=100)
     start_date = models.DateField(null=True, blank=True)
     end_date = models.DateField(null=True, blank=True)
-    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default="Active")
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default="Planning")
+    overdue_reported_at = models.DateTimeField(null=True, blank=True)
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="created_projects")
     leader = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="led_projects")
     members = models.ManyToManyField(settings.AUTH_USER_MODEL, blank=True, related_name="member_projects")
@@ -30,10 +32,10 @@ class Project(models.Model):
 
 class ImplementationPlanItem(models.Model):
     STATUS_CHOICES = [
-        ("To Do", "To Do"),
+        ("Planning", "Planning"),
         ("In Progress", "In Progress"),
-        ("Review", "Review"),
-        ("Done", "Done"),
+        ("On Hold", "On Hold"),
+        ("Completed", "Completed"),
     ]
 
     project = models.ForeignKey(Project, on_delete=models.CASCADE, related_name="implementation_plan")
@@ -42,7 +44,8 @@ class ImplementationPlanItem(models.Model):
     start_date = models.DateField(null=True, blank=True)
     end_date = models.DateField(null=True, blank=True)
     responsible_person = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="responsible_plan_items")
-    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default="To Do")
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default="Planning")
+    overdue_reported_at = models.DateTimeField(null=True, blank=True)
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="created_plan_items")
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
