@@ -19,6 +19,7 @@ import { Workspaces } from "./admin/Workspaces";
 import { UsersAccess } from "./admin/UsersAccess";
 import { LeavePage } from "./LeavePage";
 import { ProjectWorkspace } from "./ProjectWorkspace";
+import { OverviewContent } from "./overview/OverviewContent";
 import { messageApi } from "../services/messageApi";
 import { groupsApi } from "../services/groupsApi";
 import logo from "../../assets/images/jumpstart-logo.webp";
@@ -294,6 +295,7 @@ export function UserDashboard({ tab = "workspaces" }) {
   ======================================================= */
 
   const routeMap = {
+    overview: "/dashboard",
     projects: "/dashboard/projects",
     workspaces: "/dashboard/workspaces",
     employees: "/dashboard/employees",
@@ -1201,7 +1203,11 @@ export function UserDashboard({ tab = "workspaces" }) {
             <div className="p-5">
 
 
-              {activeTab === "workspaces" && (
+              {activeTab === "overview" && (
+          <OverviewContent />
+        )}
+
+        {activeTab === "workspaces" && (
                 <Workspaces />
               )}
 

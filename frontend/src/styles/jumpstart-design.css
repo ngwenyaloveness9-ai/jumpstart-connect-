@@ -1,4 +1,4 @@
-```css
+
 :root {
   --jyc-gold: #F5C518;
   --jyc-gold-light: #FFD84D;
@@ -1242,7 +1242,7 @@ body {
   }
 
 }
-```
+
 /* =========================================================
    JUMPSTART CONNECT - SYSTEM-WIDE GLASS OVERRIDE
    Applied globally to existing Tailwind cards/panels

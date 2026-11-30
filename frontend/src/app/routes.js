@@ -30,7 +30,8 @@ export const router = createBrowserRouter([
   { path: "forgot-password", Component: ForgotPasswordPage },
   { path: "reset-password", Component: ResetPasswordPage },
 
-  { path: "/dashboard", Component: withAuth(UserDashboard, { tab: "workspaces" }) },
+  { path: "/dashboard", Component: withAuth(UserDashboard, { tab: "overview" }) },
+  { path: "/dashboard/overview", Component: withAuth(UserDashboard, { tab: "overview" }) },
   { path: "/dashboard/projects", Component: withAuth(UserDashboard, { tab: "projects" }) },
   { path: "/dashboard/workspaces", Component: withAuth(UserDashboard, { tab: "workspaces" }) },
   { path: "/dashboard/messages", Component: withAuth(UserDashboard, { tab: "messages" }) },
@@ -52,4 +53,6 @@ export const router = createBrowserRouter([
   { path: "admin/leave", Component: withAuth(AdminDashboard, { section: "Leave" }) },
   { path: "admin/settings", Component: withAuth(AdminDashboard, { section: "Settings" }) },
 ]);
+
+
 
