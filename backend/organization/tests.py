@@ -1,11 +1,13 @@
-from datetime import timedelta
+from datetime import date, timedelta
 
 from django.contrib.auth import get_user_model
 from django.test import TestCase
 from django.utils import timezone
+from rest_framework.test import APIClient
+from unittest.mock import patch
 
 from .models import LeaveRequest, Notification
-from .views import advance_overdue_stage
+from .views import advance_overdue_stage, business_days_before_leave
 
 
 class LeaveEscalationReminderTests(TestCase):
@@ -35,6 +37,8 @@ class LeaveEscalationReminderTests(TestCase):
 			department="Finance",
 			role="head of finance",
 		)
+		self.client = APIClient()
+		self.client.force_authenticate(user=self.head)
 		self.leave_request = LeaveRequest.objects.create(
 			employee=self.employee,
 			department="Technology",
@@ -93,4 +97,79 @@ class LeaveEscalationReminderTests(TestCase):
 				notification_type="leave_escalated",
 				related_object_id=self.leave_request.id,
 			).exists()
+		)
+
+	def test_department_head_can_see_escalated_request_but_cannot_review_it(self):
+		self.leave_request.stage_changed_at = timezone.now() - timedelta(days=2, minutes=1)
+		self.leave_request.save(update_fields=["stage_changed_at"])
+
+		response = self.client.get("/api/leave/")
+
+		self.assertEqual(response.status_code, 200)
+		self.assertEqual(len(response.data), 1)
+		self.assertEqual(response.data[0]["approvalStage"], "hr")
+
+		review_response = self.client.patch(
+			f"/api/leave/{self.leave_request.id}/",
+			{"status": "Approved"},
+			format="json",
+		)
+		self.assertEqual(review_response.status_code, 403)
+
+
+class LeaveRequestSubmissionTests(TestCase):
+	def setUp(self):
+		self.employee = get_user_model().objects.create_user(
+			email="submitter@example.com",
+			password="test-password",
+			first_name="Casey",
+			last_name="Employee",
+			department="Technology",
+			role="employee",
+		)
+		self.client = APIClient()
+		self.client.force_authenticate(user=self.employee)
+
+	def submit_leave(self, start_date):
+		end_date = start_date + timedelta(days=1)
+		return self.client.post(
+			"/api/leave/",
+			{
+				"type": "Annual Leave",
+				"startDate": start_date.isoformat(),
+				"endDate": end_date.isoformat(),
+				"reason": "Personal plans",
+			},
+			format="multipart",
+		)
+
+	def test_leave_can_be_submitted_exactly_four_business_days_in_advance(self):
+		today = date(2026, 11, 27)
+		start_date = date(2026, 12, 4)
+		with patch("organization.views.timezone.localdate", return_value=today):
+			response = self.submit_leave(start_date)
+
+		self.assertEqual(response.status_code, 201)
+		self.assertEqual(response.data["department"], "Technology")
+
+	def test_weekends_do_not_count_toward_four_business_day_notice(self):
+		today = date(2026, 11, 27)
+		start_date = date(2026, 12, 3)
+		with patch("organization.views.timezone.localdate", return_value=today):
+			response = self.submit_leave(start_date)
+
+		self.assertEqual(response.status_code, 400)
+		self.assertEqual(
+			response.data["error"],
+			"Leave must be submitted at least 4 business days before the start date.",
+		)
+
+	def test_business_day_count_excludes_submission_and_leave_start_dates(self):
+		self.assertEqual(
+			business_days_before_leave(date(2026, 12, 4), date(2026, 11, 27)),
+			4,
+		)
+		self.assertEqual(
+			business_days_before_leave(date(2026, 12, 3), date(2026, 11, 27)),
+			3,
 		)

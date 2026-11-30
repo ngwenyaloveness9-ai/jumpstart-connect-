@@ -11,6 +11,21 @@ function daysBetween(start, end) {
   return endDate >= startDate ? Math.floor((endDate - startDate) / 86400000) + 1 : 0;
 }
 
+function minimumLeaveStartDate() {
+  const date = new Date();
+  date.setHours(12, 0, 0, 0);
+  let businessDays = 0;
+  while (businessDays < 4) {
+    date.setDate(date.getDate() + 1);
+    if (date.getDay() !== 0 && date.getDay() !== 6) businessDays += 1;
+  }
+  date.setDate(date.getDate() + 1);
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
 function roleOf(user) {
   return (user?.role || user?.role_name || "").trim().toLowerCase();
 }
@@ -27,15 +42,16 @@ function isMonitorRole(role) {
   return isHrRole(role) || isHeadRole(role) || ["campus manager", "campus director", "superadmin", "admin", "administrator"].includes(role);
 }
 
-function escalationFor(request) {
+function escalationFor(request, isDepartmentReviewer = false) {
   if (request.status !== "Pending") return request.status;
+  if (request.approvalStage === "hr" && isDepartmentReviewer) return "Escalated to HR";
   if (request.approvalStage === "hr") return "Pending HR review";
   if (request.approvalStage === "campus") return "Pending Campus Manager";
   return "Pending Head of Department";
 }
 
-function StatusBadge({ request }) {
-  const status = escalationFor(request);
+function StatusBadge({ request, isDepartmentReviewer }) {
+  const status = escalationFor(request, isDepartmentReviewer);
   const style = status.startsWith("Escalated")
     ? "bg-orange-500/10 border-orange-500/20 text-orange-300"
     : status === "Approved"
@@ -151,7 +167,7 @@ export function LeavePage() {
           <div className="grid gap-4 sm:grid-cols-2">
             <label className="text-xs text-muted-foreground">Leave type<select value={form.type} onChange={(event) => setForm({ ...form, type: event.target.value })} className="mt-1.5 w-full rounded-xl border border-border bg-background px-3 py-2.5 text-sm text-foreground">{LEAVE_TYPES.map((type) => <option key={type}>{type}</option>)}</select></label>
             <label className="text-xs text-muted-foreground">Department<input value={department} readOnly className="mt-1.5 w-full rounded-xl border border-border bg-muted px-3 py-2.5 text-sm text-muted-foreground" /></label>
-            <label className="text-xs text-muted-foreground">Start date<input required type="date" value={form.startDate} onChange={(event) => setForm({ ...form, startDate: event.target.value })} className="mt-1.5 w-full rounded-xl border border-border bg-background px-3 py-2.5 text-sm text-foreground" /></label>
+            <label className="text-xs text-muted-foreground">Start date<input required type="date" min={minimumLeaveStartDate()} value={form.startDate} onChange={(event) => setForm({ ...form, startDate: event.target.value })} className="mt-1.5 w-full rounded-xl border border-border bg-background px-3 py-2.5 text-sm text-foreground" /><span className="mt-1 block text-[11px]">Submit at least 4 business days before your leave starts. Weekends are not counted.</span></label>
             <label className="text-xs text-muted-foreground">End date<input required type="date" value={form.endDate} min={form.startDate} onChange={(event) => setForm({ ...form, endDate: event.target.value })} className="mt-1.5 w-full rounded-xl border border-border bg-background px-3 py-2.5 text-sm text-foreground" /></label>
           </div>
           <label className="block text-xs text-muted-foreground">Reason<textarea required rows="4" value={form.reason} onChange={(event) => setForm({ ...form, reason: event.target.value })} placeholder="Tell your Head of Department why you need leave..." className="mt-1.5 w-full resize-none rounded-xl border border-border bg-background px-3 py-2.5 text-sm text-foreground outline-none focus:border-primary" /></label>
@@ -170,14 +186,14 @@ export function LeavePage() {
         {reminderCount > 0 && <div role="status" className="rounded-xl border border-orange-500/30 bg-orange-500/10 px-4 py-3 text-sm text-orange-200">{reminderCount} leave request{reminderCount === 1 ? " has" : "s have"} been waiting for your review for at least 24 hours. Please review {reminderCount === 1 ? "it" : "them"} before escalation to HR after 2 days.</div>}
         <div className="overflow-x-auto rounded-2xl border border-border bg-card">
           <table className="w-full min-w-[900px] text-left text-xs"><thead><tr className="border-b border-border text-muted-foreground">{["Employee", "Department", "Leave", "Dates", "Reason", "Submitted", "Status", "Action"].map((heading) => <th key={heading} className="px-4 py-3 font-medium">{heading}</th>)}</tr></thead><tbody>
-            {visibleRequests.map((request) => { const canReview = request.status === "Pending" && ((isHr && request.approvalStage === "hr") || (isCampusManager && request.approvalStage === "campus") || (isDepartmentReviewer && request.approvalStage === "head")); const decline = () => { const reason = window.prompt("Enter a reason for declining this leave request:"); if (reason?.trim()) updateRequest(request.id, "Declined", reason.trim()); }; return <tr key={request.id} className="border-b border-border last:border-0 hover:bg-muted/40"><td className="px-4 py-3 font-medium text-foreground">{request.employee}</td><td className="px-4 py-3 text-muted-foreground">{request.department}</td><td className="px-4 py-3 text-foreground">{request.type}<div className="text-muted-foreground">{request.days} day{request.days === 1 ? "" : "s"}</div></td><td className="px-4 py-3 text-muted-foreground">{request.startDate} to {request.endDate}</td><td className="max-w-[220px] whitespace-normal px-4 py-3 text-muted-foreground">{request.reason}{request.attachment && <a href={request.attachment} target="_blank" rel="noreferrer" className="block text-primary hover:underline">View document</a>}{request.declineReason && <div className="mt-1 text-red-300">Decline reason: {request.declineReason}</div>}</td><td className="px-4 py-3 text-muted-foreground">{new Date(request.submittedAt).toLocaleDateString()}</td><td className="px-4 py-3"><StatusBadge request={request} /></td><td className="px-4 py-3">{canReview ? <div className="flex gap-2"><button onClick={() => updateRequest(request.id, "Approved")} className="rounded-lg bg-green-500/10 p-2 text-green-400" title="Approve"><Check size={14} /></button><button onClick={decline} className="rounded-lg bg-red-500/10 p-2 text-red-400" title="Decline"><X size={14} /></button></div> : <span className="text-muted-foreground">No action</span>}</td></tr>; })}
+            {visibleRequests.map((request) => { const canReview = request.status === "Pending" && ((isHr && request.approvalStage === "hr") || (isCampusManager && request.approvalStage === "campus") || (isDepartmentReviewer && request.approvalStage === "head")); const decline = () => { const reason = window.prompt("Enter a reason for declining this leave request:"); if (reason?.trim()) updateRequest(request.id, "Declined", reason.trim()); }; return <tr key={request.id} className="border-b border-border last:border-0 hover:bg-muted/40"><td className="px-4 py-3 font-medium text-foreground">{request.employee}</td><td className="px-4 py-3 text-muted-foreground">{request.department}</td><td className="px-4 py-3 text-foreground">{request.type}<div className="text-muted-foreground">{request.days} day{request.days === 1 ? "" : "s"}</div></td><td className="px-4 py-3 text-muted-foreground">{request.startDate} to {request.endDate}</td><td className="max-w-[220px] whitespace-normal px-4 py-3 text-muted-foreground">{request.reason}{request.attachment && <a href={request.attachment} target="_blank" rel="noreferrer" className="block text-primary hover:underline">View document</a>}{request.declineReason && <div className="mt-1 text-red-300">Decline reason: {request.declineReason}</div>}</td><td className="px-4 py-3 text-muted-foreground">{new Date(request.submittedAt).toLocaleDateString()}</td><td className="px-4 py-3"><StatusBadge request={request} isDepartmentReviewer={isDepartmentReviewer} /></td><td className="px-4 py-3">{canReview ? <div className="flex gap-2"><button onClick={() => updateRequest(request.id, "Approved")} className="rounded-lg bg-green-500/10 p-2 text-green-400" title="Approve"><Check size={14} /></button><button onClick={decline} className="rounded-lg bg-red-500/10 p-2 text-red-400" title="Decline"><X size={14} /></button></div> : <span className="text-muted-foreground">No action</span>}</td></tr>; })}
             {!visibleRequests.length && <tr><td colSpan="8" className="px-4 py-12 text-center text-muted-foreground">No leave requests yet.</td></tr>}
           </tbody></table>
         </div>
         </>
       )}
 
-      {canMonitor && <div className="grid gap-3 sm:grid-cols-3"><div className="rounded-xl border border-border bg-card p-4"><Clock3 className="mb-2 text-yellow-400" size={17} /><p className="text-xl font-bold text-foreground">{visibleRequests.filter((request) => request.status === "Pending").length}</p><p className="text-xs text-muted-foreground">Pending review</p></div><div className="rounded-xl border border-border bg-card p-4"><CalendarDays className="mb-2 text-primary" size={17} /><p className="text-xl font-bold text-foreground">{visibleRequests.length}</p><p className="text-xs text-muted-foreground">Recently submitted</p></div><div className="rounded-xl border border-border bg-card p-4"><Send className="mb-2 text-orange-400" size={17} /><p className="text-xl font-bold text-foreground">{visibleRequests.filter((request) => escalationFor(request).startsWith("Escalated")).length}</p><p className="text-xs text-muted-foreground">Escalated requests</p></div></div>}
+      {canMonitor && <div className="grid gap-3 sm:grid-cols-3"><div className="rounded-xl border border-border bg-card p-4"><Clock3 className="mb-2 text-yellow-400" size={17} /><p className="text-xl font-bold text-foreground">{visibleRequests.filter((request) => request.status === "Pending" && (isDepartmentReviewer ? request.approvalStage === "head" : isHr ? request.approvalStage === "hr" : isCampusManager ? request.approvalStage === "campus" : true)).length}</p><p className="text-xs text-muted-foreground">Pending review</p></div><div className="rounded-xl border border-border bg-card p-4"><CalendarDays className="mb-2 text-primary" size={17} /><p className="text-xl font-bold text-foreground">{visibleRequests.length}</p><p className="text-xs text-muted-foreground">Recently submitted</p></div><div className="rounded-xl border border-border bg-card p-4"><Send className="mb-2 text-orange-400" size={17} /><p className="text-xl font-bold text-foreground">{visibleRequests.filter((request) => request.status === "Pending" && request.approvalStage === "hr").length}</p><p className="text-xs text-muted-foreground">Escalated requests</p></div></div>}
     </div>
   );
 }

@@ -28,6 +28,16 @@ def is_department_reviewer_role(role):
 	return role in REVIEW_ROLES or role.startswith("head of ")
 
 
+def business_days_before_leave(start_date, today=None):
+	current_date = (today or timezone.localdate()) + timedelta(days=1)
+	business_days = 0
+	while current_date < start_date:
+		if current_date.weekday() < 5:
+			business_days += 1
+		current_date += timedelta(days=1)
+	return business_days
+
+
 def create_notification(recipient, title, message, notification_type, related_object_id=None):
 	Notification.objects.create(
 		recipient=recipient,
@@ -121,7 +131,13 @@ class LeaveRequestListView(APIView):
 		elif is_campus_manager(request.user):
 			requests = requests.filter(Q(approval_stage="campus") | Q(employee=request.user))
 		elif is_department_reviewer_role(role):
-			requests = requests.filter(Q(approval_stage="head", department__iexact=request.user.department or "") | Q(employee=request.user))
+			requests = requests.filter(
+				Q(
+					approval_stage__in=["head", "hr"],
+					department__iexact=request.user.department or "",
+				)
+				| Q(employee=request.user)
+			)
 		else:
 			requests = requests.filter(employee=request.user)
 		return Response([serialize_leave(item, request) for item in requests])
@@ -138,6 +154,11 @@ class LeaveRequestListView(APIView):
 			end = date.fromisoformat(end_date)
 		except ValueError:
 			return Response({"error": "Invalid leave dates."}, status=400)
+		if business_days_before_leave(start) < 4:
+			return Response(
+				{"error": "Leave must be submitted at least 4 business days before the start date."},
+				status=400,
+			)
 		days = (end - start).days + 1
 		if days < 1:
 			return Response({"error": "End date must be on or after start date."}, status=400)
