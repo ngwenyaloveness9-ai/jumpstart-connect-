@@ -897,7 +897,7 @@ export function UserDashboard({ tab = "workspaces" }) {
       <main className="max-w-6xl mx-auto px-6 py-10 space-y-8">
 
         {/* Hero */}
-        <div className="relative overflow-hidden rounded-3xl border border-border bg-gradient-to-br from-primary/15 via-card to-card p-8">
+       <div className="jyc-hero relative overflow-hidden rounded-3xl border border-border p-8">
 
           <div className="absolute -top-16 -right-16 w-56 h-56 rounded-full bg-primary/20 blur-3xl pointer-events-none" />
 
