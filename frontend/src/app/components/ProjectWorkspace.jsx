@@ -277,7 +277,17 @@ function ProjectGantt({ onOpenProject }) {
               <div key={row.id} className="flex border-b border-border last:border-b-0">
                 <button type="button" onClick={() => onOpenProject(row.projectId)} className={`sticky left-0 z-[1] w-64 shrink-0 border-r border-border px-3 py-2 text-left hover:bg-secondary/50 ${row.kind === "implementation" ? "pl-7" : "font-semibold"}`}>
                   <span className="block truncate text-xs">{row.title}</span>
-                  {row.kind === "implementation" && <span className="mt-0.5 block truncate text-[10px] text-muted-foreground">{row.projectName}{row.responsiblePerson ? ` · ${row.responsiblePerson}` : ""}</span>}
+                  {row.kind === "implementation" ? (
+                    <span className="mt-0.5 block truncate text-[10px] text-muted-foreground">
+                      {row.projectName}{row.responsiblePerson ? ` · ${row.responsiblePerson}` : ""}
+                    </span>
+                  ) : (
+                    <span className="mt-0.5 block truncate text-[10px] text-muted-foreground">
+                      {row.planItemCount
+                        ? `${Math.round((row.completedPlanItemCount / row.planItemCount) * 100)}% complete · ${row.completedPlanItemCount}/${row.planItemCount} implementation items`
+                        : "No implementation-plan items"}
+                    </span>
+                  )}
                 </button>
                 <div className="relative h-12" style={{ width: timelineWidth }}>
                   <div className="absolute inset-0 grid" style={{ gridTemplateColumns: `repeat(${schedule.months.length}, 128px)` }}>

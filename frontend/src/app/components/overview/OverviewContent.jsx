@@ -206,9 +206,24 @@ export function OverviewContent() {
             )}
 
             {recentProjects.map((project) => {
-              const total = Number(project.task_count || 0);
-              const done = Number(project.completed_task_count || 0);
-              const progress = total ? Math.round((done / total) * 100) : 0;
+              const canAccess = project.can_access !== false;
+              const total = canAccess ? Number(project.plan_item_count || 0) : 0;
+              const done = canAccess
+                ? Number(project.completed_plan_item_count || 0)
+                : 0;
+              const progress =
+                canAccess && total ? Math.round((done / total) * 100) : null;
+              let progressLabel = "No plan";
+              let progressDescription =
+                "Add implementation-plan items to track progress";
+
+              if (!canAccess) {
+                progressLabel = "No access";
+                progressDescription = "Project details require access";
+              } else if (progress !== null) {
+                progressLabel = `${progress}%`;
+                progressDescription = `${done} of ${total} implementation items complete`;
+              }
 
               return (
                 <div
@@ -221,16 +236,19 @@ export function OverviewContent() {
                     </strong>
 
                     <span className="text-[10px] text-[#F5C518]">
-                      {progress}%
+                      {progressLabel}
                     </span>
                   </div>
 
                   <div className="mt-3 h-1.5 rounded-full bg-white/5 overflow-hidden">
                     <div
                       className="h-full rounded-full bg-[#F5C518]"
-                      style={{ width: `${progress}%` }}
+                      style={{ width: `${progress ?? 0}%` }}
                     />
                   </div>
+                  <p className="mt-2 text-[9px] text-[#716b60]">
+                    {progressDescription}
+                  </p>
                 </div>
               );
             })}
@@ -419,3 +437,4 @@ export function OverviewContent() {
     </div>
   );
 }
+

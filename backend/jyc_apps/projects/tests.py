@@ -76,6 +76,12 @@ class ProjectWorkflowTests(APITestCase):
             created_by=self.outsider,
             leader=self.outsider,
         )
+        ImplementationPlanItem.objects.create(
+            project=other_project,
+            item="Complete finance migration",
+            status="Completed",
+            created_by=self.outsider,
+        )
         self.client.force_authenticate(self.member)
         response = self.client.get("/api/projects/")
         self.assertEqual(response.status_code, 200)
@@ -86,6 +92,7 @@ class ProjectWorkflowTests(APITestCase):
         self.assertEqual(summaries[other_project.id]["member_count"], 0)
         self.assertFalse(summaries[other_project.id]["can_set_head_status"])
         self.assertFalse(summaries[other_project.id]["can_access"])
+        self.assertIsNone(summaries[other_project.id]["completed_plan_item_count"])
 
         self.client.force_authenticate(self.outsider)
         detail_response = self.client.get(f"/api/projects/{self.project.id}/")
@@ -287,16 +294,35 @@ class ProjectWorkflowTests(APITestCase):
             responsible_person=self.member,
             created_by=self.manager,
         )
+        ImplementationPlanItem.objects.create(
+            project=self.project,
+            item="Complete site survey",
+            status="Completed",
+            created_by=self.manager,
+        )
         self.client.force_authenticate(self.member)
         response = self.client.get("/api/project-gantt/")
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(len(response.data), 2)
-        project_row, implementation_row = response.data
+        self.assertEqual(len(response.data), 3)
+        project_row = response.data[0]
         self.assertEqual(project_row["kind"], "project")
         self.assertEqual(project_row["projectId"], self.project.id)
+        self.assertEqual(project_row["planItemCount"], 2)
+        self.assertEqual(project_row["completedPlanItemCount"], 1)
+        implementation_row = next(
+            row for row in response.data
+            if row["id"] == f"implementation-{item.id}"
+        )
         self.assertEqual(implementation_row["kind"], "implementation")
-        self.assertEqual(implementation_row["id"], f"implementation-{item.id}")
+        self.assertEqual(implementation_row["responsiblePersonId"], self.member.id)
         self.assertEqual(implementation_row["responsiblePerson"], "Project Member")
+
+        project_summary = next(
+            project for project in self.client.get("/api/projects/").data
+            if project["id"] == self.project.id
+        )
+        self.assertEqual(project_summary["plan_item_count"], 2)
+        self.assertEqual(project_summary["completed_plan_item_count"], 1)
 
         self.client.force_authenticate(self.outsider)
         self.assertEqual(self.client.get("/api/project-gantt/").data, [])

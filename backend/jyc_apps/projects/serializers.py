@@ -48,17 +48,23 @@ class ProjectDirectorySerializer(serializers.ModelSerializer):
     can_set_head_status = serializers.SerializerMethodField()
     member_count = serializers.IntegerField(read_only=True)
     plan_item_count = serializers.IntegerField(read_only=True)
+    completed_plan_item_count = serializers.SerializerMethodField()
 
     class Meta:
         model = Project
         fields = [
             "id", "name", "description", "department", "start_date", "end_date",
-            "status", "leader", "member_count", "plan_item_count", "can_access",
-            "can_set_head_status",
+            "status", "leader", "member_count", "plan_item_count",
+            "completed_plan_item_count", "can_access", "can_set_head_status",
         ]
 
     def get_can_access(self, project):
         return project.pk in self.context["accessible_project_ids"]
+
+    def get_completed_plan_item_count(self, project):
+        if not self.get_can_access(project):
+            return None
+        return project.completed_plan_item_count
 
     def get_can_set_head_status(self, project):
         user = self.context["request"].user

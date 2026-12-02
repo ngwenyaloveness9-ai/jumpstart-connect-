@@ -48,7 +48,16 @@ def is_department_manager(user):
 def project_queryset(user):
     projects = Project.objects.select_related("leader", "created_by").prefetch_related("members")
     if is_admin(user):
-        return projects.annotate(task_count=Count("tasks", distinct=True), completed_task_count=Count("tasks", filter=Q(tasks__status="Done"), distinct=True), plan_item_count=Count("implementation_plan", distinct=True))
+        return projects.annotate(
+            task_count=Count("tasks", distinct=True),
+            completed_task_count=Count("tasks", filter=Q(tasks__status="Done"), distinct=True),
+            plan_item_count=Count("implementation_plan", distinct=True),
+            completed_plan_item_count=Count(
+                "implementation_plan",
+                filter=Q(implementation_plan__status="Completed"),
+                distinct=True,
+            ),
+        )
     department_projects = Q(department__iexact=(user.department or "")) & Q(department__gt="")
     if is_department_manager(user):
         visible = department_projects
@@ -58,6 +67,11 @@ def project_queryset(user):
         task_count=Count("tasks", distinct=True),
         completed_task_count=Count("tasks", filter=Q(tasks__status="Done"), distinct=True),
         plan_item_count=Count("implementation_plan", distinct=True),
+        completed_plan_item_count=Count(
+            "implementation_plan",
+            filter=Q(implementation_plan__status="Completed"),
+            distinct=True,
+        ),
     )
 
 
@@ -244,6 +258,11 @@ class ProjectListView(APIView):
         projects = Project.objects.select_related("leader").annotate(
             member_count=Count("members", distinct=True),
             plan_item_count=Count("implementation_plan", distinct=True),
+            completed_plan_item_count=Count(
+                "implementation_plan",
+                filter=Q(implementation_plan__status="Completed"),
+                distinct=True,
+            ),
         )
         status_filter = request.query_params.get("status")
         if status_filter:
@@ -447,6 +466,8 @@ class ProjectGanttView(APIView):
                 "endDate": project.end_date.isoformat() if project.end_date else None,
                 "status": project.status,
                 "responsiblePerson": None,
+                "planItemCount": project.plan_item_count,
+                "completedPlanItemCount": project.completed_plan_item_count,
             })
             for item in project.implementation_plan.all():
                 rows.append({
@@ -458,6 +479,7 @@ class ProjectGanttView(APIView):
                     "startDate": item.start_date.isoformat() if item.start_date else None,
                     "endDate": item.end_date.isoformat() if item.end_date else None,
                     "status": item.status,
+                    "responsiblePersonId": item.responsible_person_id,
                     "responsiblePerson": (
                         f"{item.responsible_person.first_name} {item.responsible_person.last_name}".strip()
                         or item.responsible_person.email
